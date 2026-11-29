@@ -8,8 +8,6 @@ import {
   applyHostFonts,
 } from "@modelcontextprotocol/ext-apps";
 
-import { resolveAppToolName } from "./tool-name.js";
-
 // Types
 interface SkillDisplayInfo {
   name: string;
@@ -240,7 +238,7 @@ async function updateInvocation(
 ) {
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-display", "skill-display-update-invocation"),
+      name: "skill-display-update-invocation",
       arguments: { skillName, setting, value },
     });
 
@@ -263,7 +261,7 @@ async function updateInvocation(
 async function resetOverride(skillName: string) {
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-display", "skill-display-reset-override"),
+      name: "skill-display-reset-override",
       arguments: { skillName },
     });
 
