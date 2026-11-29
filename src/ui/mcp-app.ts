@@ -8,8 +8,6 @@ import {
   applyHostFonts,
 } from "@modelcontextprotocol/ext-apps";
 
-import { resolveAppToolName } from "./tool-name.js";
-
 // Types
 interface DirectoryInfo {
   path: string;
@@ -256,7 +254,7 @@ async function setStaticModeEnabled(enabled: boolean) {
 
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-config", "skill-config-set-static-mode"),
+      name: "skill-config-set-static-mode",
       arguments: { enabled },
     });
 
@@ -300,7 +298,7 @@ async function addDirectory() {
 
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-config", "skill-config-add-directory"),
+      name: "skill-config-add-directory",
       arguments: { directory: path },
     });
 
@@ -340,7 +338,7 @@ function closeConfirmRemoveModal() {
 async function removeDirectory(path: string) {
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-config", "skill-config-remove-directory"),
+      name: "skill-config-remove-directory",
       arguments: { directory: path },
     });
 
@@ -403,7 +401,7 @@ async function addAllowedOrg() {
 
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-config", "skill-config-add-allowed-org"),
+      name: "skill-config-add-allowed-org",
       arguments: { org },
     });
 
@@ -443,7 +441,7 @@ function closeConfirmRemoveOrgModal() {
 async function removeAllowedOrg(org: string) {
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-config", "skill-config-remove-allowed-org"),
+      name: "skill-config-remove-allowed-org",
       arguments: { org },
     });
 
@@ -505,7 +503,7 @@ async function addAllowedOrigin() {
 
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-config", "skill-config-add-allowed-origin"),
+      name: "skill-config-add-allowed-origin",
       arguments: { origin },
     });
 
@@ -544,7 +542,7 @@ function closeConfirmRemoveOriginModal() {
 async function removeAllowedOrigin(origin: string) {
   try {
     const result = await app!.callServerTool({
-      name: resolveAppToolName(app!.getHostContext(), "skill-config", "skill-config-remove-allowed-origin"),
+      name: "skill-config-remove-allowed-origin",
       arguments: { origin },
     });
 
