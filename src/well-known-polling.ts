@@ -44,13 +44,14 @@ export function createWellKnownPollingManager(
 
       for (const spec of specs) {
         const lockPath = getWellKnownCachePath(spec, syncOptions.cacheDir) + ".skilljack-polling.lock";
-        const release = tryAcquireFileLockSync(lockPath);
-        if (!release) {
-          console.error(`Well-known polling: another process is checking ${spec.origin}; skipping this publisher`);
-          continue;
-        }
-
+        let release: (() => void) | null = null;
         try {
+          release = tryAcquireFileLockSync(lockPath);
+          if (!release) {
+            console.error(`Well-known polling: another process is checking ${spec.origin}; skipping this publisher`);
+            continue;
+          }
+
           const hasUpdates = await hasRemoteUpdates(spec, syncOptions);
           if (!hasUpdates) continue;
 
@@ -64,7 +65,7 @@ export function createWellKnownPollingManager(
           console.error(`Well-known polling: error checking ${spec.origin}: ${err.message}`);
           pollingOptions.onError?.(spec, err);
         } finally {
-          release();
+          release?.();
         }
       }
     } finally {

@@ -82,13 +82,14 @@ export function createPollingManager(
 
       for (const spec of polledSpecs) {
         const lockPath = getRepoClonePath(spec, syncOptions.cacheDir) + ".skilljack-polling.lock";
-        const release = tryAcquireFileLockSync(lockPath);
-        if (!release) {
-          console.error(`Polling: Another Skilljack process is checking ${spec.owner}/${spec.repo}; skipping this repo`);
-          continue;
-        }
-
+        let release: (() => void) | null = null;
         try {
+          release = tryAcquireFileLockSync(lockPath);
+          if (!release) {
+            console.error(`Polling: Another Skilljack process is checking ${spec.owner}/${spec.repo}; skipping this repo`);
+            continue;
+          }
+
           const hasUpdates = await hasRemoteUpdates(spec, syncOptions);
 
           if (hasUpdates) {
@@ -104,7 +105,7 @@ export function createPollingManager(
           console.error(`Polling: Error checking ${spec.owner}/${spec.repo}: ${err.message}`);
           pollingOptions.onError?.(spec, err);
         } finally {
-          release();
+          release?.();
         }
       }
     } finally {

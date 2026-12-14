@@ -15,9 +15,13 @@ const mockGitInstance = {
   raw: vi.fn().mockResolvedValue("origin/main\n"),
 };
 
-vi.mock("./file-lock.js", () => ({
-  withFileLock: async (_lockPath: string, operation: () => Promise<unknown>) => operation(),
+const { withFileLock } = vi.hoisted(() => ({
+  withFileLock: vi.fn(
+    async (_lockPath: string, operation: () => Promise<unknown>) => operation(),
+  ),
 }));
+
+vi.mock("./file-lock.js", () => ({ withFileLock }));
 
 vi.mock("simple-git", () => ({
   simpleGit: vi.fn(() => mockGitInstance),
@@ -38,6 +42,9 @@ describe("syncRepo", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    withFileLock.mockImplementation(
+      async (_lockPath: string, operation: () => Promise<unknown>) => operation(),
+    );
     vi.mocked(fs.existsSync).mockReturnValue(false);
     mockGitInstance.branchLocal.mockResolvedValue({
       current: "main",
@@ -187,6 +194,95 @@ describe("syncRepo", () => {
     expect(mockGitInstance.pull).not.toHaveBeenCalled();
   });
 
+  it("reuses a cached version-shaped branch ref during startup", async () => {
+    const branchSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "v1.2.3",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: [] });
+    mockGitInstance.branchLocal.mockResolvedValue({
+      current: "v1.2.3",
+      all: ["v1.2.3"],
+      branches: {},
+    });
+
+    const result = await syncRepo(branchSpec, { ...options, skipIfExists: true });
+
+    expect(result.updated).toBe(false);
+    expect(result.error).toBeUndefined();
+    expect(mockGitInstance.fetch).not.toHaveBeenCalled();
+    expect(mockGitInstance.checkout).not.toHaveBeenCalled();
+    expect(mockGitInstance.pull).not.toHaveBeenCalled();
+  });
+
+  it("pulls updates for a version-shaped branch ref instead of fetching a tag", async () => {
+    const branchSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "v1.2.3",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: [] });
+    mockGitInstance.branchLocal.mockResolvedValue({
+      current: "main",
+      all: ["main"],
+      branches: {},
+    });
+    mockGitInstance.raw.mockResolvedValue("abc1234\trefs/heads/v1.2.3\n");
+    mockGitInstance.revparse
+      .mockResolvedValueOnce("before-head")
+      .mockResolvedValueOnce("after-head");
+
+    const result = await syncRepo(branchSpec, { ...options, skipIfExists: true });
+
+    expect(result.updated).toBe(true);
+    expect(result.error).toBeUndefined();
+    expect(mockGitInstance.fetch).toHaveBeenCalledWith(["origin", "v1.2.3"]);
+    expect(mockGitInstance.checkout).toHaveBeenCalledWith("v1.2.3");
+    expect(mockGitInstance.pull).toHaveBeenCalledWith("origin", "v1.2.3", ["--ff-only"]);
+  });
+
+  it("fetches and checks out an uncached remote tag ref", async () => {
+    const tagSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "v2.0.0",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: [] });
+    mockGitInstance.branchLocal.mockResolvedValue({
+      current: "main",
+      all: ["main"],
+      branches: {},
+    });
+    mockGitInstance.raw.mockResolvedValue("def5678\trefs/tags/v2.0.0\n");
+    mockGitInstance.revparse
+      .mockResolvedValueOnce("before-head")
+      .mockResolvedValueOnce("after-head");
+
+    const result = await syncRepo(tagSpec, { ...options, skipIfExists: true });
+
+    expect(result.updated).toBe(true);
+    expect(result.error).toBeUndefined();
+    expect(mockGitInstance.fetch).toHaveBeenCalledWith([
+      "origin",
+      "refs/tags/v2.0.0:refs/tags/v2.0.0",
+    ]);
+    expect(mockGitInstance.checkout).toHaveBeenCalledWith("v2.0.0");
+    expect(mockGitInstance.pull).not.toHaveBeenCalled();
+  });
+
+  it("returns a per-source error when lock acquisition fails", async () => {
+    withFileLock.mockRejectedValueOnce(new Error("EACCES: permission denied"));
+
+    const result = await syncRepo(spec, options);
+
+    expect(result.updated).toBe(false);
+    expect(result.error).toContain("EACCES: permission denied");
+  });
+
   it("returns error for auth failures", async () => {
     vi.mocked(fs.existsSync).mockReturnValue(false);
     mockGitInstance.clone.mockRejectedValue(new Error("Authentication failed"));
@@ -212,6 +308,9 @@ describe("syncAllRepos", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    withFileLock.mockImplementation(
+      async (_lockPath: string, operation: () => Promise<unknown>) => operation(),
+    );
     vi.mocked(fs.existsSync).mockReturnValue(false);
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -227,6 +326,21 @@ describe("syncAllRepos", () => {
     expect(results).toHaveLength(2);
     expect(results[0].spec.owner).toBe("owner1");
     expect(results[1].spec.owner).toBe("owner2");
+  });
+
+  it("continues syncing remaining repos when one repo fails to acquire its lock", async () => {
+    const specs: GitHubRepoSpec[] = [
+      { owner: "owner1", repo: "repo1" },
+      { owner: "owner2", repo: "repo2" },
+    ];
+    withFileLock.mockRejectedValueOnce(new Error("Timed out waiting for filesystem lock"));
+
+    const results = await syncAllRepos(specs, options);
+
+    expect(results).toHaveLength(2);
+    expect(results[0].error).toContain("Timed out waiting for filesystem lock");
+    expect(results[1].error).toBeUndefined();
+    expect(results[1].updated).toBe(true);
   });
 
 });

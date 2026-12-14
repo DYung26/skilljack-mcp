@@ -132,6 +132,22 @@ describe("createPollingManager", () => {
     expect(onError).toHaveBeenCalled();
   });
 
+  it("reports polling lock errors via onError and continues polling other repos", async () => {
+    const release = vi.fn();
+    vi.mocked(tryAcquireFileLockSync)
+      .mockImplementationOnce(() => {
+        throw new Error("EACCES: read-only cache");
+      })
+      .mockReturnValueOnce(release);
+    manager = createPollingManager(specs, syncOptions, { intervalMs: 60000, onUpdate, onError });
+    await manager.checkNow();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledWith(specs[0], expect.objectContaining({ message: "EACCES: read-only cache" }));
+    expect(hasRemoteUpdates).toHaveBeenCalledOnce();
+    expect(hasRemoteUpdates).toHaveBeenCalledWith(specs[1], syncOptions);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it("releases the lease and recovers its guard when an error callback throws", async () => {
     let throwOnce = true;
     const throwingOnError = vi.fn(() => {

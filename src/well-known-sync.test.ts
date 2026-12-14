@@ -1,8 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-vi.mock("./file-lock.js", () => ({
-  withFileLock: async (_lockPath: string, operation: () => Promise<unknown>) => operation(),
+const { withFileLock } = vi.hoisted(() => ({
+  withFileLock: vi.fn(
+    async (_lockPath: string, operation: () => Promise<unknown>) => operation(),
+  ),
 }));
+
+vi.mock("./file-lock.js", () => ({ withFileLock }));
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -12,6 +16,7 @@ import * as zlib from "node:zlib";
 import * as tar from "tar";
 import {
   syncWellKnown,
+  syncAllWellKnown,
   hasRemoteUpdates,
   validateIndexDocument,
   archiveFormatFromUrl,
@@ -612,5 +617,23 @@ describe("syncWellKnown", () => {
     const result = await syncWellKnown(spec, options);
     expect(result.error).toMatch(/Failed to fetch index/);
     expect(result.skillsSynced).toEqual([]);
+  });
+
+  it("keeps lock acquisition failures per publisher", async () => {
+    const body = makeSkillMd("demo", "x");
+    const { url, digest } = setSkillMd("demo", body);
+    setIndex([{ name: "demo", type: "skill-md", description: "x", url, digest }]);
+    const failedSpec: WellKnownSpec = {
+      origin: server.baseUrl,
+      basePath: "/blocked/.well-known/agent-skills",
+    };
+
+    withFileLock.mockRejectedValueOnce(new Error("EACCES: read-only cache"));
+    const results = await syncAllWellKnown([failedSpec, spec], options);
+
+    expect(results).toHaveLength(2);
+    expect(results[0].error).toContain("EACCES: read-only cache");
+    expect(results[1].error).toBeUndefined();
+    expect(results[1].skillsSynced).toEqual(["demo"]);
   });
 });

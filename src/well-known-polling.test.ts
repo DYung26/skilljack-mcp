@@ -255,4 +255,36 @@ describe("createWellKnownPollingManager", () => {
     await manager.checkNow();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it("reports polling lock errors via onError and continues polling other publishers", async () => {
+    const secondSpec: WellKnownSpec = {
+      origin: server.baseUrl,
+      basePath: "/other/.well-known/agent-skills",
+    };
+    server.setRoute(
+      "/other/.well-known/agent-skills/index.json",
+      JSON.stringify({ skills: [] }),
+      "application/json",
+    );
+    const release = vi.fn();
+    const onError = vi.fn();
+    vi.mocked(tryAcquireFileLockSync)
+      .mockImplementationOnce(() => {
+        throw new Error("EACCES: read-only cache");
+      })
+      .mockReturnValueOnce(release);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const manager = createWellKnownPollingManager([spec, secondSpec], options, {
+      intervalMs: 0,
+      onUpdate: () => {},
+      onError,
+    });
+
+    await manager.checkNow();
+
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledWith(spec, expect.objectContaining({ message: "EACCES: read-only cache" }));
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+  });
 });

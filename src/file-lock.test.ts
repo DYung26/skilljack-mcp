@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -63,6 +63,64 @@ describe("filesystem locks", () => {
       throw new Error("operation failed");
     })).rejects.toThrow("operation failed");
     const release = tryAcquireFileLockSync(lockPath);
+    expect(release).toBeTypeOf("function");
+    release?.();
+  });
+
+  it("renews owner updatedAt while a lock is held beyond remoteStaleMs", () => {
+    vi.useFakeTimers();
+    try {
+      const lockPath = makeLockPath();
+      const release = tryAcquireFileLockSync(lockPath, { remoteStaleMs: 300 });
+      expect(release).toBeTypeOf("function");
+
+      const initialOwner = JSON.parse(
+        fs.readFileSync(path.join(lockPath, "owner.json"), "utf-8"),
+      ) as { startedAt: number; updatedAt: number };
+      expect(initialOwner.updatedAt).toBe(initialOwner.startedAt);
+
+      vi.advanceTimersByTime(450);
+
+      const renewedOwner = JSON.parse(
+        fs.readFileSync(path.join(lockPath, "owner.json"), "utf-8"),
+      ) as { startedAt: number; updatedAt: number };
+      expect(renewedOwner.startedAt).toBe(initialOwner.startedAt);
+      expect(renewedOwner.updatedAt).toBeGreaterThan(initialOwner.startedAt);
+      expect(Date.now() - renewedOwner.updatedAt).toBeLessThan(300);
+
+      release?.();
+      expect(fs.existsSync(lockPath)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reclaim a remote lock whose lease has been refreshed", () => {
+    const lockPath = makeLockPath();
+    fs.mkdirSync(lockPath);
+    fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({
+      pid: 12345,
+      hostname: `${os.hostname()}-remote`,
+      startedAt: Date.now() - 60_000,
+      updatedAt: Date.now(),
+      token: "active-remote-owner",
+    }));
+
+    expect(tryAcquireFileLockSync(lockPath, { remoteStaleMs: 5_000 })).toBeNull();
+  });
+
+  it("reclaims a remote lock whose lease has expired", () => {
+    const lockPath = makeLockPath();
+    fs.mkdirSync(lockPath);
+    fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({
+      pid: 12345,
+      hostname: `${os.hostname()}-remote`,
+      startedAt: Date.now() - 60_000,
+      updatedAt: Date.now() - 10_000,
+      token: "expired-remote-owner",
+    }));
+
+    const release = tryAcquireFileLockSync(lockPath, { remoteStaleMs: 5_000 });
     expect(release).toBeTypeOf("function");
     release?.();
   });

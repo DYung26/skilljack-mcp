@@ -776,9 +776,25 @@ export async function syncWellKnown(
   options: SyncOptions,
 ): Promise<SyncResult> {
   const cachePath = getWellKnownCachePath(spec, options.cacheDir);
-  return withFileLock(`${cachePath}.skilljack-lock`, () =>
-    syncWellKnownUnlocked(spec, options),
-  );
+  const skillsRoot = path.join(cachePath, "skills");
+  try {
+    return await withFileLock(`${cachePath}.skilljack-lock`, () =>
+      syncWellKnownUnlocked(spec, options),
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    const result: SyncResult = {
+      spec,
+      localPath: skillsRoot,
+      updated: false,
+      skillsSynced: [],
+      skillsRemoved: [],
+      skillErrors: {},
+      error: `Failed to sync ${spec.origin}: ${msg}`,
+    };
+    console.error(result.error);
+    return result;
+  }
 }
 
 /**
@@ -871,7 +887,14 @@ export async function hasRemoteUpdates(
   options: SyncOptions,
 ): Promise<boolean> {
   const cachePath = getWellKnownCachePath(spec, options.cacheDir);
-  return withFileLock(`${cachePath}.skilljack-lock`, () =>
-    hasRemoteUpdatesUnlocked(spec, options),
-  );
+  try {
+    return await withFileLock(`${cachePath}.skilljack-lock`, () =>
+      hasRemoteUpdatesUnlocked(spec, options),
+    );
+  } catch (error) {
+    console.error(
+      `Well-known: update check failed for ${spec.origin}: ${error instanceof Error ? error.message : error}`
+    );
+    return false;
+  }
 }

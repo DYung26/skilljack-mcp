@@ -41,7 +41,6 @@ const MAX_RETRIES = 3;
  */
 const INITIAL_BACKOFF_MS = 1000;
 const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
-const VERSION_TAG_RE = /^v?\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 /**
  * Sleep for a given number of milliseconds.
@@ -181,6 +180,24 @@ async function getDefaultBranch(git: SimpleGit): Promise<string | undefined> {
   return undefined;
 }
 
+async function isRemoteTagOnly(git: SimpleGit, ref: string): Promise<boolean> {
+  const output = await git.raw([
+    "ls-remote",
+    "origin",
+    `refs/heads/${ref}`,
+    `refs/tags/${ref}`,
+  ]);
+  const refNames = output
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/)[1])
+    .filter((name): name is string => Boolean(name));
+  const hasRemoteBranch = refNames.includes(`refs/heads/${ref}`);
+  const hasRemoteTag =
+    refNames.includes(`refs/tags/${ref}`) ||
+    refNames.includes(`refs/tags/${ref}^{}`);
+  return hasRemoteTag && !hasRemoteBranch;
+}
+
 async function isCachedRefCurrent(spec: GitHubRepoSpec, git: SimpleGit): Promise<boolean> {
   if (!spec.ref) {
     const defaultBranch = await getDefaultBranch(git);
@@ -201,7 +218,6 @@ async function isCachedRefCurrent(spec: GitHubRepoSpec, git: SimpleGit): Promise
     return head.startsWith(spec.ref.toLowerCase());
   }
 
-  if (VERSION_TAG_RE.test(spec.ref)) return false;
   return (await git.branchLocal()).current === spec.ref;
 }
 
@@ -256,18 +272,24 @@ async function syncRepoUnlocked(spec: GitHubRepoSpec, options: SyncOptions): Pro
       console.error(`Pulling updates for ${spec.owner}/${spec.repo}...`);
       const repoGit = simpleGit(clonePath);
 
+      const localBranches = await repoGit.branchLocal();
+
       if (spec.ref) {
         const tags = await repoGit.tags();
         const isTag = tags.all.includes(spec.ref);
         const isCommit = COMMIT_HASH_RE.test(spec.ref);
-        const isVersionTag = VERSION_TAG_RE.test(spec.ref);
+        const isLocalBranch = localBranches.all.includes(spec.ref);
+        const isRemoteTag =
+          !isTag && !isCommit && !isLocalBranch
+            ? await isRemoteTagOnly(repoGit, spec.ref)
+            : false;
 
-        if (isTag || isCommit || isVersionTag) {
+        if (isTag || isCommit || isRemoteTag) {
           const beforeHead = await repoGit.revparse(["HEAD"]);
           if (isCommit) {
             await repoGit.fetch(["origin", spec.ref]);
           } else if (!isTag) {
-            await repoGit.fetch(["origin", "refs/tags/" + spec.ref + ":refs/tags/" + spec.ref]);
+            await repoGit.fetch(["origin", `refs/tags/${spec.ref}:refs/tags/${spec.ref}`]);
           }
           await repoGit.checkout(spec.ref);
           const afterHead = await repoGit.revparse(["HEAD"]);
@@ -279,7 +301,7 @@ async function syncRepoUnlocked(spec: GitHubRepoSpec, options: SyncOptions): Pro
         }
       }
 
-      const currentBranch = (await repoGit.branchLocal()).current;
+      const currentBranch = localBranches.current;
       const defaultBranch = spec.ref ? undefined : await getDefaultBranch(repoGit);
       const targetRef = spec.ref ?? defaultBranch ?? currentBranch;
       if (!targetRef) {
@@ -327,9 +349,23 @@ export async function syncRepo(
   options: SyncOptions,
 ): Promise<SyncResult> {
   const clonePath = getRepoClonePath(spec, options.cacheDir);
-  return withFileLock(`${clonePath}.skilljack-lock`, () =>
-    syncRepoUnlocked(spec, options),
-  );
+  const localPath = getRepoCachePath(spec, options.cacheDir);
+  try {
+    return await withFileLock(`${clonePath}.skilljack-lock`, () =>
+      syncRepoUnlocked(spec, options),
+    );
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    const result: SyncResult = {
+      spec,
+      localPath,
+      clonePath,
+      updated: false,
+      error: `Failed to sync ${spec.owner}/${spec.repo}: ${errorMessage}`,
+    };
+    console.error(result.error);
+    return result;
+  }
 }
 
 /**
@@ -424,7 +460,12 @@ export async function hasRemoteUpdates(
   options: SyncOptions,
 ): Promise<boolean> {
   const clonePath = getRepoClonePath(spec, options.cacheDir);
-  return withFileLock(`${clonePath}.skilljack-lock`, () =>
-    hasRemoteUpdatesUnlocked(spec, options),
-  );
+  try {
+    return await withFileLock(`${clonePath}.skilljack-lock`, () =>
+      hasRemoteUpdatesUnlocked(spec, options),
+    );
+  } catch (error) {
+    console.error(`Failed to check for updates: ${error}`);
+    return false;
+  }
 }

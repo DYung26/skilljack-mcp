@@ -15,6 +15,7 @@ interface LockOwner {
   pid: number;
   hostname: string;
   startedAt: number;
+  updatedAt: number;
   token: string;
 }
 
@@ -23,13 +24,17 @@ export interface FileLockOptions {
   timeoutMs?: number;
   /** Delay between acquisition attempts. */
   retryMs?: number;
-  /** How long to trust an owner record from another host. */
+  /** How long to trust an owner record from another host without renewal. */
   remoteStaleMs?: number;
 }
 
 const OWNER_FILE = "owner.json";
 const OWNER_WRITE_GRACE_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 5 * 60_000;
+const DEFAULT_RETRY_MS = 150;
 const DEFAULT_REMOTE_STALE_MS = 10 * 60_000;
+const DEFAULT_LEASE_RENEW_MS = 60_000;
+const MIN_LEASE_RENEW_MS = 10;
 
 function readOwner(lockPath: string): LockOwner | null {
   try {
@@ -45,14 +50,52 @@ function readOwner(lockPath: string): LockOwner | null {
       typeof parsed.hostname !== "string" ||
       !("startedAt" in parsed) ||
       typeof parsed.startedAt !== "number" ||
+      !Number.isFinite(parsed.startedAt) ||
       !("token" in parsed) ||
       typeof parsed.token !== "string"
     ) {
       return null;
     }
-    return parsed as LockOwner;
+    const updatedAt =
+      "updatedAt" in parsed &&
+      typeof parsed.updatedAt === "number" &&
+      Number.isFinite(parsed.updatedAt)
+        ? parsed.updatedAt
+        : parsed.startedAt;
+    return {
+      pid: parsed.pid as number,
+      hostname: parsed.hostname,
+      startedAt: parsed.startedAt,
+      updatedAt,
+      token: parsed.token,
+    };
   } catch {
     return null;
+  }
+}
+
+function renewOwner(lockPath: string, owner: LockOwner): boolean {
+  if (readOwner(lockPath)?.token !== owner.token) {
+    return false;
+  }
+
+  const renewed: LockOwner = {
+    ...owner,
+    updatedAt: Date.now(),
+  };
+  const ownerPath = path.join(lockPath, OWNER_FILE);
+  const tempPath = path.join(lockPath, `${OWNER_FILE}.tmp-${process.pid}-${randomUUID()}`);
+  try {
+    fs.writeFileSync(tempPath, JSON.stringify(renewed), { mode: 0o600 });
+    if (readOwner(lockPath)?.token !== owner.token) {
+      fs.rmSync(tempPath, { force: true });
+      return false;
+    }
+    fs.renameSync(tempPath, ownerPath);
+    return true;
+  } catch {
+    fs.rmSync(tempPath, { force: true });
+    return false;
   }
 }
 
@@ -79,7 +122,7 @@ function isStale(lockPath: string, owner: LockOwner | null, remoteStaleMs: numbe
     return !isProcessAlive(owner.pid);
   }
 
-  return now - owner.startedAt > remoteStaleMs;
+  return now - owner.updatedAt > remoteStaleMs;
 }
 
 /**
@@ -129,10 +172,12 @@ export function tryAcquireFileLockSync(
     }
   }
 
+  const now = Date.now();
   const owner: LockOwner = {
     pid: process.pid,
     hostname: os.hostname(),
-    startedAt: Date.now(),
+    startedAt: now,
+    updatedAt: now,
     token: randomUUID(),
   };
 
@@ -148,9 +193,31 @@ export function tryAcquireFileLockSync(
   }
 
   let released = false;
+  let renewTimer: NodeJS.Timeout | null = null;
+  const stopRenewal = () => {
+    if (renewTimer) {
+      clearInterval(renewTimer);
+      renewTimer = null;
+    }
+  };
+
+  if (remoteStaleMs > 0) {
+    const renewIntervalMs = Math.max(
+      MIN_LEASE_RENEW_MS,
+      Math.min(DEFAULT_LEASE_RENEW_MS, Math.floor(remoteStaleMs / 3)),
+    );
+    renewTimer = setInterval(() => {
+      if (released || !renewOwner(absolutePath, owner)) {
+        stopRenewal();
+      }
+    }, renewIntervalMs);
+    renewTimer.unref();
+  }
+
   return () => {
     if (released) return;
     released = true;
+    stopRenewal();
 
     const currentOwner = readOwner(absolutePath);
     if (currentOwner?.token !== owner.token) return;
@@ -166,8 +233,8 @@ export async function acquireFileLock(
   lockPath: string,
   options: FileLockOptions = {},
 ): Promise<() => void> {
-  const timeoutMs = options.timeoutMs ?? 5 * 60_000;
-  const retryMs = options.retryMs ?? 150;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
   const startedAt = Date.now();
 
   while (true) {
