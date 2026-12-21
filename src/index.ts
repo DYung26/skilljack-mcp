@@ -225,6 +225,17 @@ export function getStaticMode(): boolean {
 }
 
 /**
+ * Reuse cached startup state only when background polling keeps it current;
+ * static mode or disabled polling needs startup itself to refresh.
+ */
+export function shouldReuseStartupCache(
+  isStatic: boolean,
+  pollIntervalMs: number,
+): boolean {
+  return !isStatic && pollIntervalMs > 0;
+}
+
+/**
  * Resolve which channel carries the skill catalog (see CatalogMode in
  * skill-tool.ts — exactly one channel, never both). Priority: `--catalog=<mode>`
  * (single token so it isn't parsed as a skill directory) > SKILLJACK_CATALOG
@@ -737,6 +748,10 @@ async function main() {
         cacheDir: githubConfig.cacheDir,
         token: githubConfig.token,
         shallowClone: true,
+        // Other Skilljack processes share this cache. Once one has populated
+        // it, later startups can reuse it while background polling keeps it
+        // current; without polling, startup is the only refresh opportunity.
+        skipIfExists: shouldReuseStartupCache(isStatic, githubConfig.pollIntervalMs),
       };
 
       const results = await syncAllRepos(currentGithubSpecs, syncOptions);
@@ -780,6 +795,7 @@ async function main() {
         maxUnpackedBytes: wellKnownConfig.maxUnpackedBytes,
         allowedOrigins: wellKnownConfig.allowedOrigins,
         allowHttp: wellKnownConfig.allowHttp,
+        skipIfExists: shouldReuseStartupCache(isStatic, wellKnownConfig.pollIntervalMs),
       };
 
       const wkResults = await syncAllWellKnown(currentWellKnownSpecs, wkSyncOptions);

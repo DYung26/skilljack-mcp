@@ -6,6 +6,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { getScopedLockPath } from "./file-lock.js";
 
 /**
  * Parsed GitHub repository specification.
@@ -238,4 +239,17 @@ export function getRepoCachePath(spec: GitHubRepoSpec, cacheDir: string): string
  */
 export function getRepoClonePath(spec: GitHubRepoSpec, cacheDir: string): string {
   return path.join(cacheDir, spec.owner, spec.repo);
+}
+
+/**
+ * Get the filesystem lock path for a GitHub repository operation.
+ * Stored under a dedicated hidden locks directory so lock names cannot collide
+ * with cached repository clone directories.
+ */
+export function getRepoLockPath(
+  spec: GitHubRepoSpec,
+  cacheDir: string,
+  kind: "sync" | "polling",
+): string {
+  return getScopedLockPath(cacheDir, `github-${kind}`, `${spec.owner}\0${spec.repo}`);
 }
