@@ -47,6 +47,47 @@ describe("filesystem locks", () => {
     release?.();
   });
 
+  it("does not replace a stale lock while another process is recovering it", () => {
+    const lockPath = makeLockPath();
+    fs.mkdirSync(lockPath);
+    fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({
+      pid: 2147483647,
+      hostname: os.hostname(),
+      startedAt: Date.now() - 60_000,
+      token: "dead-owner",
+    }));
+    const recoveryPath = `${lockPath}.recovery`;
+    fs.mkdirSync(recoveryPath);
+
+    expect(tryAcquireFileLockSync(lockPath)).toBeNull();
+    expect(fs.existsSync(path.join(lockPath, "owner.json"))).toBe(true);
+    expect(fs.readFileSync(path.join(lockPath, "owner.json"), "utf-8")).toContain("dead-owner");
+
+    fs.rmSync(recoveryPath, { recursive: true, force: true });
+    const release = tryAcquireFileLockSync(lockPath);
+    expect(release).toBeTypeOf("function");
+    release?.();
+  });
+
+  it("reclaims an abandoned stale recovery mutex", () => {
+    const lockPath = makeLockPath();
+    fs.mkdirSync(lockPath);
+    fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({
+      pid: 2147483647,
+      hostname: os.hostname(),
+      startedAt: Date.now() - 60_000,
+      token: "dead-owner",
+    }));
+    const recoveryPath = `${lockPath}.recovery`;
+    fs.mkdirSync(recoveryPath);
+    const expired = new Date(Date.now() - 60_000);
+    fs.utimesSync(recoveryPath, expired, expired);
+
+    const release = tryAcquireFileLockSync(lockPath);
+    expect(release).toBeTypeOf("function");
+    release?.();
+  });
+
   it("waits for a live owner and then acquires the lock", async () => {
     const lockPath = makeLockPath();
     const release = tryAcquireFileLockSync(lockPath);

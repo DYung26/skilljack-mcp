@@ -265,6 +265,81 @@ function isStale(lockPath: string, owner: LockOwner | null, remoteStaleMs: numbe
   return now - owner.updatedAt > remoteStaleMs;
 }
 
+function tryAcquireRecoveryMutex(recoveryPath: string): boolean {
+  try {
+    fs.mkdirSync(recoveryPath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
+  }
+
+  try {
+    if (Date.now() - fs.statSync(recoveryPath).mtimeMs <= OWNER_WRITE_GRACE_MS) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  const staleRecoveryPath = `${recoveryPath}.stale-${process.pid}-${randomUUID()}`;
+  try {
+    fs.renameSync(recoveryPath, staleRecoveryPath);
+  } catch {
+    return false;
+  }
+  fs.rmSync(staleRecoveryPath, { recursive: true, force: true });
+
+  try {
+    fs.mkdirSync(recoveryPath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function recoverStaleLock(absolutePath: string, remoteStaleMs: number): boolean {
+  const recoveryPath = `${absolutePath}.recovery`;
+  if (!tryAcquireRecoveryMutex(recoveryPath)) {
+    return false;
+  }
+
+  try {
+    const owner = readOwner(absolutePath);
+    if (!isStale(absolutePath, owner, remoteStaleMs)) {
+      return false;
+    }
+
+    const stalePath = `${absolutePath}.stale-${process.pid}-${randomUUID()}`;
+    try {
+      fs.renameSync(absolutePath, stalePath);
+    } catch (renameError) {
+      const code = (renameError as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTEMPTY") {
+        throw renameError;
+      }
+      return false;
+    }
+    fs.rmSync(stalePath, { recursive: true, force: true });
+
+    try {
+      fs.mkdirSync(absolutePath);
+      return true;
+    } catch (acquireError) {
+      if ((acquireError as NodeJS.ErrnoException).code === "EEXIST") {
+        return false;
+      }
+      throw acquireError;
+    }
+  } finally {
+    fs.rmSync(recoveryPath, { recursive: true, force: true });
+  }
+}
+
 /**
  * Try to acquire a lock synchronously. Returns a release function on success,
  * or null when another live process owns it.
@@ -289,26 +364,8 @@ export function tryAcquireFileLockSync(
       return null;
     }
 
-    // Rename first so only one contender can claim the stale directory.
-    const stalePath = `${absolutePath}.stale-${process.pid}-${randomUUID()}`;
-    try {
-      fs.renameSync(absolutePath, stalePath);
-      fs.rmSync(stalePath, { recursive: true, force: true });
-    } catch (renameError) {
-      const code = (renameError as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTEMPTY") {
-        throw renameError;
-      }
+    if (!recoverStaleLock(absolutePath, remoteStaleMs)) {
       return null;
-    }
-
-    try {
-      fs.mkdirSync(absolutePath);
-    } catch (acquireError) {
-      if ((acquireError as NodeJS.ErrnoException).code === "EEXIST") {
-        return null;
-      }
-      throw acquireError;
     }
   }
 

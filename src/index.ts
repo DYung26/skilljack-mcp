@@ -230,6 +230,13 @@ export function getStaticMode(): boolean {
  * (single token so it isn't parsed as a skill directory) > SKILLJACK_CATALOG
  * env var > "instructions". Unknown values warn and fall back to the default.
  */
+export function shouldReuseStartupCache(
+  isStatic: boolean,
+  pollIntervalMs: number,
+): boolean {
+  return !isStatic && pollIntervalMs > 0;
+}
+
 export function getCatalogMode(): CatalogMode {
   return resolveEnumOption("catalog mode", "--catalog", "SKILLJACK_CATALOG", ["tool-description", "instructions"], "instructions");
 }
@@ -738,8 +745,9 @@ async function main() {
         token: githubConfig.token,
         shallowClone: true,
         // Other Skilljack processes share this cache. Once one has populated
-        // it, later startups should reuse it instead of repeating network syncs.
-        skipIfExists: true,
+        // it, later startups can reuse it while background polling keeps it
+        // current; without polling, startup is the only refresh opportunity.
+        skipIfExists: shouldReuseStartupCache(isStatic, githubConfig.pollIntervalMs),
       };
 
       const results = await syncAllRepos(currentGithubSpecs, syncOptions);
@@ -783,7 +791,7 @@ async function main() {
         maxUnpackedBytes: wellKnownConfig.maxUnpackedBytes,
         allowedOrigins: wellKnownConfig.allowedOrigins,
         allowHttp: wellKnownConfig.allowHttp,
-        skipIfExists: true,
+        skipIfExists: shouldReuseStartupCache(isStatic, wellKnownConfig.pollIntervalMs),
       };
 
       const wkResults = await syncAllWellKnown(currentWellKnownSpecs, wkSyncOptions);

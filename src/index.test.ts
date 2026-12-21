@@ -9,7 +9,13 @@ vi.mock("./skill-config.js", () => ({
 }));
 
 // Import after mocking
-import { classifyPaths, getStaticMode, getCatalogMode, warnIfLegacyCatalogMode } from "./index.js";
+import {
+  classifyPaths,
+  getStaticMode,
+  getCatalogMode,
+  shouldReuseStartupCache,
+  warnIfLegacyCatalogMode,
+} from "./index.js";
 import { getStaticModeFromConfig } from "./skill-config.js";
 
 describe("classifyPaths", () => {
@@ -102,6 +108,20 @@ describe("getStaticMode", () => {
     process.argv = ["node", "script.js"];
     process.env.SKILLJACK_STATIC = "TRUE";
     expect(getStaticMode()).toBe(true);
+  });
+});
+
+describe("shouldReuseStartupCache", () => {
+  it("reuses cached remote sources when background polling will refresh them", () => {
+    expect(shouldReuseStartupCache(false, 300_000)).toBe(true);
+  });
+
+  it("forces startup sync when static mode disables polling", () => {
+    expect(shouldReuseStartupCache(true, 300_000)).toBe(false);
+  });
+
+  it("forces startup sync when the polling interval is disabled", () => {
+    expect(shouldReuseStartupCache(false, 0)).toBe(false);
   });
 });
 
