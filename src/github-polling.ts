@@ -7,8 +7,6 @@ import { GitHubRepoSpec, getRepoLockPath } from "./github-config.js";
 import { tryAcquireFileLockSync } from "./file-lock.js";
 import { SyncOptions, SyncResult, syncRepo, hasRemoteUpdates } from "./github-sync.js";
 
-const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
-
 /**
  * Options for the polling manager.
  */
@@ -32,8 +30,8 @@ export interface PollingManager {
  * Create a polling manager for GitHub repositories.
  *
  * The manager periodically checks for updates and syncs repositories
- * when changes are detected. Commit-pinned refs are skipped; tag-pinned refs
- * are identified from the cached checkout by `hasRemoteUpdates`.
+ * when changes are detected. Tag- and commit-pinned refs are identified from
+ * the cached checkout by `hasRemoteUpdates`.
  *
  * @param specs - Repository specifications to poll
  * @param syncOptions - Options for sync operations
@@ -49,15 +47,6 @@ export function createPollingManager(
   let isChecking = false;
 
   /**
-   * Filter specs to exclude commit-pinned refs. Version-shaped refs remain
-   * eligible because they can name mutable branches; `hasRemoteUpdates`
-   * skips cached tags without network access.
-   */
-  function getPolledSpecs(): GitHubRepoSpec[] {
-    return specs.filter((spec) => !spec.ref || !COMMIT_HASH_RE.test(spec.ref));
-  }
-
-  /**
    * Check all repositories for updates.
    */
   async function checkForUpdates(): Promise<void> {
@@ -66,17 +55,16 @@ export function createPollingManager(
       return;
     }
 
-    const polledSpecs = getPolledSpecs();
-    if (polledSpecs.length === 0) {
-      console.error("Polling: No repositories to poll (all repos pinned to commit refs)");
+    if (specs.length === 0) {
+      console.error("Polling: No repositories to poll");
       return;
     }
 
     isChecking = true;
     try {
-      console.error(`Polling: Checking ${polledSpecs.length} repo(s) for updates...`);
+      console.error(`Polling: Checking ${specs.length} repo(s) for updates...`);
 
-      for (const spec of polledSpecs) {
+      for (const spec of specs) {
         const lockPath = getRepoLockPath(spec, syncOptions.cacheDir, "polling");
         let release: (() => void) | null = null;
         try {
@@ -121,15 +109,14 @@ export function createPollingManager(
         return;
       }
 
-      const polledSpecs = getPolledSpecs();
-      if (polledSpecs.length === 0) {
-        console.error("Polling: Not starting (all repos pinned to commit refs)");
+      if (specs.length === 0) {
+        console.error("Polling: Not starting (no repositories to poll)");
         return;
       }
 
       console.error(
         `Polling: Starting with ${pollingOptions.intervalMs}ms interval ` +
-          `for ${polledSpecs.length} repo(s)`
+          `for ${specs.length} repo(s)`
       );
 
       intervalId = setInterval(() => {

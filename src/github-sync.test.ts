@@ -74,6 +74,45 @@ describe("syncRepo", () => {
     );
   });
 
+  it("clones a hash-shaped branch ref as a branch", async () => {
+    const branchSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "deadbee",
+    };
+    vi.mocked(fs.existsSync).mockReturnValue(false);
+    mockGitInstance.raw.mockResolvedValueOnce("0123456\trefs/heads/deadbee\n");
+
+    const result = await syncRepo(branchSpec, options);
+
+    expect(result.error).toBeUndefined();
+    expect(mockGitInstance.clone).toHaveBeenCalledWith(
+      expect.stringContaining("github.com/test-owner/test-repo"),
+      expect.any(String),
+      expect.arrayContaining(["--depth", "1", "--branch", "deadbee"])
+    );
+    expect(mockGitInstance.fetch).not.toHaveBeenCalled();
+    expect(mockGitInstance.checkout).not.toHaveBeenCalled();
+  });
+
+  it("fetches a hash-shaped commit ref after cloning without --branch", async () => {
+    const commitSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "deadbee",
+    };
+    vi.mocked(fs.existsSync).mockReturnValue(false);
+    mockGitInstance.raw.mockResolvedValueOnce("");
+
+    const result = await syncRepo(commitSpec, options);
+
+    expect(result.error).toBeUndefined();
+    const cloneOptions = mockGitInstance.clone.mock.calls[0][2] as string[];
+    expect(cloneOptions).not.toContain("--branch");
+    expect(mockGitInstance.fetch).toHaveBeenCalledWith(["origin", "deadbee"]);
+    expect(mockGitInstance.checkout).toHaveBeenCalledWith("deadbee");
+  });
+
   it("reuses an existing cache during startup without pulling", async () => {
     vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
 
@@ -209,6 +248,92 @@ describe("syncRepo", () => {
     expect(result.updated).toBe(false);
     expect(mockGitInstance.checkout).toHaveBeenCalledWith("v1.0.0");
     expect(mockGitInstance.pull).not.toHaveBeenCalled();
+  });
+
+  it("pulls updates for a hash-shaped branch ref", async () => {
+    const branchSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "deadbee",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: [] });
+    mockGitInstance.branchLocal.mockResolvedValue({
+      current: "deadbee",
+      all: ["deadbee"],
+      branches: {},
+    });
+    mockGitInstance.revparse
+      .mockResolvedValueOnce("before-head")
+      .mockResolvedValueOnce("after-head");
+
+    const result = await syncRepo(branchSpec, options);
+
+    expect(result.updated).toBe(true);
+    expect(mockGitInstance.fetch).toHaveBeenCalledWith(["origin", "deadbee"]);
+    expect(mockGitInstance.checkout).toHaveBeenCalledWith("deadbee");
+    expect(mockGitInstance.pull).toHaveBeenCalledWith("origin", "deadbee", ["--ff-only"]);
+  });
+
+  it("reuses a cached hash-shaped branch ref during startup", async () => {
+    const branchSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "deadbee",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: [] });
+    mockGitInstance.branchLocal.mockResolvedValue({
+      current: "deadbee",
+      all: ["deadbee"],
+      branches: {},
+    });
+
+    const result = await syncRepo(branchSpec, { ...options, skipIfExists: true });
+
+    expect(result.updated).toBe(false);
+    expect(result.error).toBeUndefined();
+    expect(mockGitInstance.fetch).not.toHaveBeenCalled();
+    expect(mockGitInstance.pull).not.toHaveBeenCalled();
+  });
+
+  it("checks a hash-shaped branch ref for remote updates", async () => {
+    const branchSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "deadbee",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: [] });
+    mockGitInstance.branchLocal.mockResolvedValue({
+      current: "deadbee",
+      all: ["deadbee"],
+      branches: {},
+    });
+    mockGitInstance.revparse
+      .mockResolvedValueOnce("local-head")
+      .mockResolvedValueOnce("remote-head");
+
+    expect(await hasRemoteUpdates(branchSpec, options)).toBe(true);
+    expect(mockGitInstance.fetch).toHaveBeenCalledWith(["origin"]);
+  });
+
+  it("treats a commit hash ref as pinned when polling for updates", async () => {
+    const commitSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "abc1234",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: [] });
+    mockGitInstance.branchLocal.mockResolvedValue({
+      current: "main",
+      all: ["main"],
+      branches: {},
+    });
+
+    expect(await hasRemoteUpdates(commitSpec, options)).toBe(false);
+    expect(mockGitInstance.fetch).not.toHaveBeenCalled();
   });
 
   it("treats a cached version-shaped tag ref as pinned when polling for updates", async () => {

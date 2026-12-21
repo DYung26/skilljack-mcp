@@ -5,7 +5,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { simpleGit, SimpleGit, TagResult } from "simple-git";
+import { simpleGit, SimpleGit } from "simple-git";
 import { GitHubRepoSpec, getRepoClonePath, getRepoCachePath, getRepoLockPath } from "./github-config.js";
 import { withFileLock } from "./file-lock.js";
 
@@ -87,16 +87,21 @@ async function cloneWithRetry(
   ref: string | undefined,
   shallowClone: boolean
 ): Promise<void> {
-  const cloneOptions: string[] = [];
-  if (shallowClone) {
-    cloneOptions.push("--depth", "1");
-  }
-  if (ref && !COMMIT_HASH_RE.test(ref)) {
-    cloneOptions.push("--branch", ref);
-  }
+  let refNamesRemoteRef = false;
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
+      const cloneOptions: string[] = [];
+      if (shallowClone) {
+        cloneOptions.push("--depth", "1");
+      }
+      if (ref) {
+        const remoteRef = await getRemoteRefPresence(git, url, ref);
+        refNamesRemoteRef = remoteRef.hasBranch || remoteRef.hasTag;
+        if (refNamesRemoteRef) {
+          cloneOptions.push("--branch", ref);
+        }
+      }
       await git.clone(url, destPath, cloneOptions);
       break;
     } catch (error) {
@@ -111,7 +116,7 @@ async function cloneWithRetry(
     }
   }
 
-  if (ref && COMMIT_HASH_RE.test(ref)) {
+  if (ref && !refNamesRemoteRef) {
     const repoGit = simpleGit(destPath);
     await repoGit.fetch(["origin", ref]);
     await repoGit.checkout(ref);
@@ -180,10 +185,19 @@ async function getDefaultBranch(git: SimpleGit): Promise<string | undefined> {
   return undefined;
 }
 
-async function isRemoteTagOnly(git: SimpleGit, ref: string): Promise<boolean> {
+interface RemoteRefPresence {
+  hasBranch: boolean;
+  hasTag: boolean;
+}
+
+async function getRemoteRefPresence(
+  git: SimpleGit,
+  remote: string,
+  ref: string,
+): Promise<RemoteRefPresence> {
   const output = await git.raw([
     "ls-remote",
-    "origin",
+    remote,
     `refs/heads/${ref}`,
     `refs/tags/${ref}`,
   ]);
@@ -191,11 +205,12 @@ async function isRemoteTagOnly(git: SimpleGit, ref: string): Promise<boolean> {
     .split(/\r?\n/)
     .map((line) => line.trim().split(/\s+/)[1])
     .filter((name): name is string => Boolean(name));
-  const hasRemoteBranch = refNames.includes(`refs/heads/${ref}`);
-  const hasRemoteTag =
-    refNames.includes(`refs/tags/${ref}`) ||
-    refNames.includes(`refs/tags/${ref}^{}`);
-  return hasRemoteTag && !hasRemoteBranch;
+  return {
+    hasBranch: refNames.includes(`refs/heads/${ref}`),
+    hasTag:
+      refNames.includes(`refs/tags/${ref}`) ||
+      refNames.includes(`refs/tags/${ref}^{}`),
+  };
 }
 
 async function isCachedRefCurrent(spec: GitHubRepoSpec, git: SimpleGit): Promise<boolean> {
@@ -213,12 +228,16 @@ async function isCachedRefCurrent(spec: GitHubRepoSpec, git: SimpleGit): Promise
     return head === tagHead;
   }
 
+  if ((await git.branchLocal()).current === spec.ref) {
+    return true;
+  }
+
   if (COMMIT_HASH_RE.test(spec.ref)) {
     const head = (await git.revparse(["HEAD"])).toLowerCase();
     return head.startsWith(spec.ref.toLowerCase());
   }
 
-  return (await git.branchLocal()).current === spec.ref;
+  return false;
 }
 
 /**
@@ -274,12 +293,20 @@ async function syncRepoUnlocked(spec: GitHubRepoSpec, options: SyncOptions): Pro
       if (spec.ref) {
         const tags = await repoGit.tags();
         const isTag = tags.all.includes(spec.ref);
-        const isCommit = COMMIT_HASH_RE.test(spec.ref);
         const isLocalBranch = localBranches.all.includes(spec.ref);
-        const isRemoteTag =
-          !isTag && !isCommit && !isLocalBranch
-            ? await isRemoteTagOnly(repoGit, spec.ref)
-            : false;
+        let isRemoteBranch = false;
+        let isRemoteTag = false;
+        if (!isTag && !isLocalBranch) {
+          const remoteRef = await getRemoteRefPresence(repoGit, "origin", spec.ref);
+          isRemoteBranch = remoteRef.hasBranch;
+          isRemoteTag = remoteRef.hasTag && !isRemoteBranch;
+        }
+        const isCommit =
+          COMMIT_HASH_RE.test(spec.ref) &&
+          !isTag &&
+          !isLocalBranch &&
+          !isRemoteBranch &&
+          !isRemoteTag;
 
         if (isTag || isCommit || isRemoteTag) {
           const beforeHead = await repoGit.revparse(["HEAD"]);
@@ -407,15 +434,24 @@ async function hasRemoteUpdatesUnlocked(
 
   // Skip check for pinned refs
   if (spec.ref) {
+    const ref = spec.ref;
     const git = simpleGit(clonePath);
     const isTag = await git
       .tags()
-      .then((tags: TagResult) => tags.all.includes(spec.ref!))
+      .then((tags) => tags.all.includes(ref))
       .catch(() => false);
-    const isCommit = /^[0-9a-f]{7,40}$/i.test(spec.ref);
-
-    if (isTag || isCommit) {
+    if (isTag) {
       return false;
+    }
+
+    if (COMMIT_HASH_RE.test(ref)) {
+      const isLocalBranch = await git
+        .branchLocal()
+        .then((branches) => branches.all.includes(ref))
+        .catch(() => false);
+      if (!isLocalBranch) {
+        return false;
+      }
     }
   }
 

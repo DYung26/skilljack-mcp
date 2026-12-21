@@ -80,11 +80,17 @@ describe("createPollingManager", () => {
     expect(hasRemoteUpdates).toHaveBeenNthCalledWith(2, versionedSpecs[1], syncOptions);
   });
 
-  it("filters out commit hash refs from polling", () => {
-    const pinnedSpecs: GitHubRepoSpec[] = [{ owner: "owner1", repo: "repo1", ref: "abc1234567" }];
-    manager = createPollingManager(pinnedSpecs, syncOptions, { intervalMs: 1000, onUpdate });
+  it("delegates hash-shaped refs to hasRemoteUpdates so branches still poll", async () => {
+    const hashSpecs: GitHubRepoSpec[] = [
+      { owner: "owner1", repo: "repo1", ref: "abc1234567" },
+      { owner: "owner1", repo: "repo1", ref: "deadbee" },
+    ];
+    manager = createPollingManager(hashSpecs, syncOptions, { intervalMs: 1000, onUpdate });
     manager.start();
-    expect(manager.isRunning()).toBe(false);
+    expect(manager.isRunning()).toBe(true);
+    await manager.checkNow();
+    expect(hasRemoteUpdates).toHaveBeenNthCalledWith(1, hashSpecs[0], syncOptions);
+    expect(hasRemoteUpdates).toHaveBeenNthCalledWith(2, hashSpecs[1], syncOptions);
   });
 
   it("checks each repository under its own polling lock", async () => {
