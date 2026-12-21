@@ -6,14 +6,17 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createWellKnownPollingManager } from "./well-known-polling.js";
 import { syncWellKnown, SyncOptions } from "./well-known-sync.js";
-import { WellKnownSpec, getWellKnownCachePath } from "./well-known-config.js";
+import { WellKnownSpec, getWellKnownLockPath } from "./well-known-config.js";
 
 const { tryAcquireFileLockSync, withFileLock } = vi.hoisted(() => ({
   tryAcquireFileLockSync: vi.fn(() => vi.fn()),
   withFileLock: async (_lockPath: string, operation: () => Promise<unknown>) => operation(),
 }));
 
-vi.mock("./file-lock.js", () => ({ tryAcquireFileLockSync, withFileLock }));
+vi.mock("./file-lock.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./file-lock.js")>();
+  return { ...actual, tryAcquireFileLockSync, withFileLock };
+});
 
 function digestOf(s: string): string {
   return "sha256:" + crypto.createHash("sha256").update(s).digest("hex");
@@ -147,7 +150,7 @@ describe("createWellKnownPollingManager", () => {
     await manager.checkNow();
     expect(updateCount).toBe(1);
     expect(updates).toEqual([server.baseUrl]);
-    expect(tryAcquireFileLockSync).toHaveBeenCalledWith(getWellKnownCachePath(spec, cacheDir) + ".skilljack-polling.lock");
+    expect(tryAcquireFileLockSync).toHaveBeenCalledWith(getWellKnownLockPath(spec, cacheDir, "polling"));
   });
 
   it("does not start the timer when interval <= 0", () => {
@@ -232,11 +235,11 @@ describe("createWellKnownPollingManager", () => {
 
     expect(tryAcquireFileLockSync).toHaveBeenNthCalledWith(
       1,
-      getWellKnownCachePath(spec, cacheDir) + ".skilljack-polling.lock",
+      getWellKnownLockPath(spec, cacheDir, "polling"),
     );
     expect(tryAcquireFileLockSync).toHaveBeenNthCalledWith(
       2,
-      getWellKnownCachePath(secondSpec, cacheDir) + ".skilljack-polling.lock",
+      getWellKnownLockPath(secondSpec, cacheDir, "polling"),
     );
     expect(fetchSpy).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();

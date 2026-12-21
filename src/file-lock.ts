@@ -6,10 +6,11 @@
  * locks. Locks are intended for processes sharing one local filesystem.
  */
 
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 interface LockOwner {
   pid: number;
@@ -17,7 +18,12 @@ interface LockOwner {
   startedAt: number;
   updatedAt: number;
   token: string;
+  processStartId?: string;
 }
+
+type LocalProcessStatus =
+  | { alive: false }
+  | { alive: true; startId: string | null };
 
 export interface FileLockOptions {
   /** Maximum time to wait for another process to release the lock. */
@@ -29,12 +35,38 @@ export interface FileLockOptions {
 }
 
 const OWNER_FILE = "owner.json";
+const LOCKS_DIR_NAME = ".skilljack-locks";
 const OWNER_WRITE_GRACE_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 5 * 60_000;
 const DEFAULT_RETRY_MS = 150;
 const DEFAULT_REMOTE_STALE_MS = 10 * 60_000;
 const DEFAULT_LEASE_RENEW_MS = 60_000;
 const MIN_LEASE_RENEW_MS = 10;
+const PROC_STAT_STATE_INDEX = 0;
+const PROC_STAT_STARTTIME_INDEX = 19;
+const PS_TIMEOUT_MS = 1_000;
+const POSIX_PS_PLATFORMS = new Set<NodeJS.Platform>([
+  "darwin",
+  "freebsd",
+  "openbsd",
+  "netbsd",
+]);
+
+let cachedLinuxBootId: string | null | undefined;
+let cachedSelfStartId: { pid: number; startId: string | null } | null = null;
+
+/**
+ * Build a collision-free lock path inside a dedicated hidden locks directory
+ * under `cacheDir`, keeping lock directories separate from cache entries.
+ */
+export function getScopedLockPath(
+  cacheDir: string,
+  scope: string,
+  key: string,
+): string {
+  const digest = createHash("sha256").update(key).digest("hex");
+  return path.join(cacheDir, LOCKS_DIR_NAME, `${scope}-${digest}.lock`);
+}
 
 function readOwner(lockPath: string): LockOwner | null {
   try {
@@ -62,12 +94,19 @@ function readOwner(lockPath: string): LockOwner | null {
       Number.isFinite(parsed.updatedAt)
         ? parsed.updatedAt
         : parsed.startedAt;
+    const processStartId =
+      "processStartId" in parsed &&
+      typeof parsed.processStartId === "string" &&
+      parsed.processStartId.length > 0
+        ? parsed.processStartId
+        : undefined;
     return {
       pid: parsed.pid as number,
       hostname: parsed.hostname,
       startedAt: parsed.startedAt,
       updatedAt,
       token: parsed.token,
+      ...(processStartId !== undefined ? { processStartId } : {}),
     };
   } catch {
     return null;
@@ -108,6 +147,100 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+function getLinuxBootId(): string | null {
+  if (cachedLinuxBootId !== undefined) {
+    return cachedLinuxBootId;
+  }
+  try {
+    const bootId = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf-8").trim();
+    cachedLinuxBootId = bootId.length > 0 ? bootId : null;
+  } catch {
+    cachedLinuxBootId = null;
+  }
+  return cachedLinuxBootId;
+}
+
+function readLinuxProcessStatus(pid: number): LocalProcessStatus {
+  let stat: string;
+  try {
+    stat = fs.readFileSync(`/proc/${pid}/stat`, "utf-8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ESRCH") {
+      return { alive: false };
+    }
+    return { alive: true, startId: null };
+  }
+
+  const rparen = stat.lastIndexOf(")");
+  if (rparen === -1) {
+    return { alive: true, startId: null };
+  }
+
+  const fields = stat.slice(rparen + 2).trim().split(/\s+/);
+  const state = fields[PROC_STAT_STATE_INDEX];
+  if (state === "Z" || state === "X") {
+    return { alive: false };
+  }
+
+  const startTime = fields[PROC_STAT_STARTTIME_INDEX];
+  if (!startTime || !/^\d+$/.test(startTime)) {
+    return { alive: true, startId: null };
+  }
+
+  const bootId = getLinuxBootId();
+  return {
+    alive: true,
+    startId: bootId ? `linux:${bootId}:${startTime}` : `linux:${startTime}`,
+  };
+}
+
+function readPosixProcessStartId(pid: number): string | null {
+  try {
+    const output = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf-8",
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: PS_TIMEOUT_MS,
+    }).trim();
+    return output.length > 0 ? `ps:${output}` : null;
+  } catch {
+    return null;
+  }
+}
+
+function inspectLocalProcess(pid: number): LocalProcessStatus {
+  if (!isProcessAlive(pid)) {
+    return { alive: false };
+  }
+
+  if (process.platform === "linux") {
+    return readLinuxProcessStatus(pid);
+  }
+
+  if (POSIX_PS_PLATFORMS.has(process.platform)) {
+    const startId = readPosixProcessStartId(pid);
+    if (startId !== null) {
+      return { alive: true, startId };
+    }
+    if (!isProcessAlive(pid)) {
+      return { alive: false };
+    }
+  }
+
+  return { alive: true, startId: null };
+}
+
+function getCurrentProcessStartId(): string | null {
+  if (cachedSelfStartId?.pid === process.pid) {
+    return cachedSelfStartId.startId;
+  }
+  const status = inspectLocalProcess(process.pid);
+  const startId = status.alive ? status.startId : null;
+  cachedSelfStartId = { pid: process.pid, startId };
+  return startId;
+}
+
 function isStale(lockPath: string, owner: LockOwner | null, remoteStaleMs: number): boolean {
   const now = Date.now();
   if (!owner) {
@@ -119,7 +252,14 @@ function isStale(lockPath: string, owner: LockOwner | null, remoteStaleMs: numbe
   }
 
   if (owner.hostname === os.hostname()) {
-    return !isProcessAlive(owner.pid);
+    const localProcess = inspectLocalProcess(owner.pid);
+    if (!localProcess.alive) {
+      return true;
+    }
+    if (owner.processStartId !== undefined && localProcess.startId !== null) {
+      return localProcess.startId !== owner.processStartId;
+    }
+    return now - owner.updatedAt > remoteStaleMs;
   }
 
   return now - owner.updatedAt > remoteStaleMs;
@@ -173,12 +313,14 @@ export function tryAcquireFileLockSync(
   }
 
   const now = Date.now();
+  const processStartId = getCurrentProcessStartId();
   const owner: LockOwner = {
     pid: process.pid,
     hostname: os.hostname(),
     startedAt: now,
     updatedAt: now,
     token: randomUUID(),
+    ...(processStartId !== null ? { processStartId } : {}),
   };
 
   try {

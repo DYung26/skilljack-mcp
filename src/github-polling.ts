@@ -3,7 +3,7 @@
  * Periodically checks for changes and triggers sync when updates are available.
  */
 
-import { GitHubRepoSpec, getRepoClonePath } from "./github-config.js";
+import { GitHubRepoSpec, getRepoLockPath } from "./github-config.js";
 import { tryAcquireFileLockSync } from "./file-lock.js";
 import { SyncOptions, SyncResult, syncRepo, hasRemoteUpdates } from "./github-sync.js";
 
@@ -81,7 +81,7 @@ export function createPollingManager(
       console.error(`Polling: Checking ${polledSpecs.length} repo(s) for updates...`);
 
       for (const spec of polledSpecs) {
-        const lockPath = getRepoClonePath(spec, syncOptions.cacheDir) + ".skilljack-polling.lock";
+        const lockPath = getRepoLockPath(spec, syncOptions.cacheDir, "polling");
         let release: (() => void) | null = null;
         try {
           release = tryAcquireFileLockSync(lockPath);

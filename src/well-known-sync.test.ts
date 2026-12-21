@@ -6,7 +6,10 @@ const { withFileLock } = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("./file-lock.js", () => ({ withFileLock }));
+vi.mock("./file-lock.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./file-lock.js")>();
+  return { ...actual, withFileLock };
+});
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";

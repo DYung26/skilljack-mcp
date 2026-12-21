@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { acquireFileLock, tryAcquireFileLockSync, withFileLock } from "./file-lock.js";
+import {
+  acquireFileLock,
+  getScopedLockPath,
+  tryAcquireFileLockSync,
+  withFileLock,
+} from "./file-lock.js";
 
 describe("filesystem locks", () => {
   let tempDir: string;
@@ -123,5 +128,70 @@ describe("filesystem locks", () => {
     const release = tryAcquireFileLockSync(lockPath, { remoteStaleMs: 5_000 });
     expect(release).toBeTypeOf("function");
     release?.();
+  });
+
+  it("reclaims a local lock when the live PID has a different process start identity", () => {
+    const lockPath = makeLockPath();
+    fs.mkdirSync(lockPath);
+    fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({
+      pid: process.pid,
+      hostname: os.hostname(),
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      token: "reused-pid-owner",
+      processStartId: "stale-boot:0",
+    }));
+
+    const release = tryAcquireFileLockSync(lockPath);
+    expect(release).toBeTypeOf("function");
+
+    const owner = JSON.parse(
+      fs.readFileSync(path.join(lockPath, "owner.json"), "utf-8"),
+    ) as { pid: number; token: string; processStartId?: string };
+    expect(owner.pid).toBe(process.pid);
+    expect(owner.token).not.toBe("reused-pid-owner");
+    if (process.platform === "linux" || process.platform === "darwin") {
+      expect(owner.processStartId).toBeTruthy();
+      expect(owner.processStartId).not.toBe("stale-boot:0");
+    }
+
+    release?.();
+  });
+
+  it("falls back to lease expiry for local locks without a process start identity", () => {
+    const lockPath = makeLockPath();
+    fs.mkdirSync(lockPath);
+    fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({
+      pid: process.pid,
+      hostname: os.hostname(),
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      token: "legacy-live-owner",
+    }));
+
+    expect(tryAcquireFileLockSync(lockPath, { remoteStaleMs: 5_000 })).toBeNull();
+
+    fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({
+      pid: process.pid,
+      hostname: os.hostname(),
+      startedAt: Date.now() - 60_000,
+      updatedAt: Date.now() - 10_000,
+      token: "legacy-expired-owner",
+    }));
+
+    const release = tryAcquireFileLockSync(lockPath, { remoteStaleMs: 5_000 });
+    expect(release).toBeTypeOf("function");
+    release?.();
+  });
+
+  it("places scoped locks inside a dedicated hidden locks directory", () => {
+    const lockA = getScopedLockPath("/cache", "github-sync", "owner\0foo");
+    const lockB = getScopedLockPath("/cache", "github-sync", "owner\0foo.skilljack-lock");
+    const pollLockA = getScopedLockPath("/cache", "github-polling", "owner\0foo");
+
+    expect(path.dirname(lockA)).toBe(path.join("/cache", ".skilljack-locks"));
+    expect(lockA).not.toBe(path.join("/cache", "owner", "foo.skilljack-lock"));
+    expect(lockA).not.toBe(lockB);
+    expect(lockA).not.toBe(pollLockA);
   });
 });

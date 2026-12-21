@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as fs from "node:fs";
 import { syncRepo, syncAllRepos, SyncOptions } from "./github-sync.js";
-import { GitHubRepoSpec } from "./github-config.js";
+import { GitHubRepoSpec, getRepoClonePath, getRepoLockPath } from "./github-config.js";
 
 // Mock simple-git
 const mockGitInstance = {
@@ -21,7 +21,10 @@ const { withFileLock } = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("./file-lock.js", () => ({ withFileLock }));
+vi.mock("./file-lock.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./file-lock.js")>();
+  return { ...actual, withFileLock };
+});
 
 vi.mock("simple-git", () => ({
   simpleGit: vi.fn(() => mockGitInstance),
@@ -80,6 +83,75 @@ describe("syncRepo", () => {
     expect(result.error).toBeUndefined();
     expect(mockGitInstance.clone).not.toHaveBeenCalled();
     expect(mockGitInstance.pull).not.toHaveBeenCalled();
+  });
+
+  it("reuses an existing cache during startup when the configured subpath exists", async () => {
+    const subpathSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      subpath: "skills/team",
+    };
+    vi.mocked(fs.existsSync).mockImplementation(
+      (p) => String(p).endsWith(".git") || String(p).endsWith("skills/team"),
+    );
+
+    const result = await syncRepo(subpathSpec, { ...options, skipIfExists: true });
+
+    expect(result.updated).toBe(false);
+    expect(result.error).toBeUndefined();
+    expect(mockGitInstance.pull).not.toHaveBeenCalled();
+  });
+
+  it("pulls updates during startup when the cached ref matches but the configured subpath is missing", async () => {
+    const subpathSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      subpath: "skills/new-dir",
+    };
+    let pulled = false;
+    vi.mocked(fs.existsSync).mockImplementation((p) => {
+      const pathStr = String(p);
+      if (pathStr.endsWith(".git")) return true;
+      if (pathStr.endsWith("skills/new-dir")) return pulled;
+      return false;
+    });
+    mockGitInstance.pull.mockImplementationOnce(async () => {
+      pulled = true;
+    });
+    mockGitInstance.revparse
+      .mockResolvedValueOnce("before-head")
+      .mockResolvedValueOnce("after-head");
+
+    const result = await syncRepo(subpathSpec, { ...options, skipIfExists: true });
+
+    expect(result.updated).toBe(true);
+    expect(result.error).toBeUndefined();
+    expect(mockGitInstance.pull).toHaveBeenCalledWith("origin", "main", ["--ff-only"]);
+  });
+
+  it("reports a missing subpath error when the subpath is still absent after pulling", async () => {
+    const subpathSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      subpath: "skills/missing-dir",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+
+    const result = await syncRepo(subpathSpec, { ...options, skipIfExists: true });
+
+    expect(mockGitInstance.pull).toHaveBeenCalledWith("origin", "main", ["--ff-only"]);
+    expect(result.error).toContain("Subpath not found in repository: skills/missing-dir");
+  });
+
+  it("places repository sync locks outside repository clone paths", async () => {
+    const baseSpec: GitHubRepoSpec = { owner: "owner", repo: "foo" };
+    const siblingSpec: GitHubRepoSpec = { owner: "owner", repo: "foo.skilljack-lock" };
+
+    await syncRepo(baseSpec, options);
+
+    const expectedLockPath = getRepoLockPath(baseSpec, options.cacheDir, "sync");
+    expect(withFileLock).toHaveBeenCalledWith(expectedLockPath, expect.any(Function));
+    expect(expectedLockPath).not.toBe(getRepoClonePath(siblingSpec, options.cacheDir));
   });
 
   it("pulls when repo already exists", async () => {

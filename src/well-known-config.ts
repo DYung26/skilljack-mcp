@@ -11,6 +11,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { getScopedLockPath } from "./file-lock.js";
 import { isGitHubUrl } from "./github-config.js";
 
 /**
@@ -319,6 +320,19 @@ export function getWellKnownCacheKey(spec: WellKnownSpec): string {
  */
 export function getWellKnownCachePath(spec: WellKnownSpec, cacheDir: string): string {
   return path.join(cacheDir, getWellKnownCacheKey(spec));
+}
+
+/**
+ * Get the filesystem lock path for a well-known publisher operation.
+ * Stored under a dedicated hidden locks directory so lock names cannot collide
+ * with publisher cache directories.
+ */
+export function getWellKnownLockPath(
+  spec: WellKnownSpec,
+  cacheDir: string,
+  kind: "sync" | "polling",
+): string {
+  return getScopedLockPath(cacheDir, `well-known-${kind}`, getWellKnownCacheKey(spec));
 }
 
 /**

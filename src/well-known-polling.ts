@@ -6,7 +6,7 @@
  * shape as github-polling.ts so the wiring in index.ts is symmetrical.
  */
 
-import { WellKnownSpec, getWellKnownCachePath } from "./well-known-config.js";
+import { WellKnownSpec, getWellKnownLockPath } from "./well-known-config.js";
 import { tryAcquireFileLockSync } from "./file-lock.js";
 import { SyncOptions, SyncResult, hasRemoteUpdates, syncWellKnown } from "./well-known-sync.js";
 
@@ -43,7 +43,7 @@ export function createWellKnownPollingManager(
       console.error(`Well-known polling: checking ${specs.length} publisher(s) for updates...`);
 
       for (const spec of specs) {
-        const lockPath = getWellKnownCachePath(spec, syncOptions.cacheDir) + ".skilljack-polling.lock";
+        const lockPath = getWellKnownLockPath(spec, syncOptions.cacheDir, "polling");
         let release: (() => void) | null = null;
         try {
           release = tryAcquireFileLockSync(lockPath);

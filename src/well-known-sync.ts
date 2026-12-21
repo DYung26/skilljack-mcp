@@ -20,6 +20,7 @@ import {
   getWellKnownCachePath,
   getWellKnownIndexPath,
   getWellKnownIndexUrl,
+  getWellKnownLockPath,
   getWellKnownMetaPath,
   getWellKnownSkillPath,
   resolveArtifactUrl,
@@ -778,7 +779,7 @@ export async function syncWellKnown(
   const cachePath = getWellKnownCachePath(spec, options.cacheDir);
   const skillsRoot = path.join(cachePath, "skills");
   try {
-    return await withFileLock(`${cachePath}.skilljack-lock`, () =>
+    return await withFileLock(getWellKnownLockPath(spec, options.cacheDir, "sync"), () =>
       syncWellKnownUnlocked(spec, options),
     );
   } catch (error) {
@@ -886,9 +887,8 @@ export async function hasRemoteUpdates(
   spec: WellKnownSpec,
   options: SyncOptions,
 ): Promise<boolean> {
-  const cachePath = getWellKnownCachePath(spec, options.cacheDir);
   try {
-    return await withFileLock(`${cachePath}.skilljack-lock`, () =>
+    return await withFileLock(getWellKnownLockPath(spec, options.cacheDir, "sync"), () =>
       hasRemoteUpdatesUnlocked(spec, options),
     );
   } catch (error) {

@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { simpleGit, SimpleGit, TagResult } from "simple-git";
-import { GitHubRepoSpec, getRepoClonePath, getRepoCachePath } from "./github-config.js";
+import { GitHubRepoSpec, getRepoClonePath, getRepoCachePath, getRepoLockPath } from "./github-config.js";
 import { withFileLock } from "./file-lock.js";
 
 /**
@@ -248,10 +248,7 @@ async function syncRepoUnlocked(spec: GitHubRepoSpec, options: SyncOptions): Pro
       return false;
     });
 
-    if (cacheMatchesRef) {
-      if (spec.subpath && !fs.existsSync(localPath)) {
-        result.error = `Subpath not found in repository: ${spec.subpath}`;
-      }
+    if (cacheMatchesRef && (!spec.subpath || fs.existsSync(localPath))) {
       return result;
     }
   }
@@ -351,7 +348,7 @@ export async function syncRepo(
   const clonePath = getRepoClonePath(spec, options.cacheDir);
   const localPath = getRepoCachePath(spec, options.cacheDir);
   try {
-    return await withFileLock(`${clonePath}.skilljack-lock`, () =>
+    return await withFileLock(getRepoLockPath(spec, options.cacheDir, "sync"), () =>
       syncRepoUnlocked(spec, options),
     );
   } catch (error) {
@@ -459,9 +456,8 @@ export async function hasRemoteUpdates(
   spec: GitHubRepoSpec,
   options: SyncOptions,
 ): Promise<boolean> {
-  const clonePath = getRepoClonePath(spec, options.cacheDir);
   try {
-    return await withFileLock(`${clonePath}.skilljack-lock`, () =>
+    return await withFileLock(getRepoLockPath(spec, options.cacheDir, "sync"), () =>
       hasRemoteUpdatesUnlocked(spec, options),
     );
   } catch (error) {

@@ -1,13 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createPollingManager, PollingManager } from "./github-polling.js";
-import { GitHubRepoSpec } from "./github-config.js";
+import { GitHubRepoSpec, getRepoLockPath } from "./github-config.js";
 import { SyncOptions } from "./github-sync.js";
 
 const { tryAcquireFileLockSync } = vi.hoisted(() => ({
   tryAcquireFileLockSync: vi.fn(() => vi.fn()),
 }));
 
-vi.mock("./file-lock.js", () => ({ tryAcquireFileLockSync }));
+vi.mock("./file-lock.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./file-lock.js")>();
+  return { ...actual, tryAcquireFileLockSync };
+});
 
 vi.mock("./github-sync.js", () => ({
   hasRemoteUpdates: vi.fn().mockResolvedValue(false),
@@ -84,8 +87,8 @@ describe("createPollingManager", () => {
   it("checks each repository under its own polling lock", async () => {
     manager = createPollingManager(specs, syncOptions, { intervalMs: 60000, onUpdate });
     await manager.checkNow();
-    expect(tryAcquireFileLockSync).toHaveBeenNthCalledWith(1, "/cache/owner1/repo1.skilljack-polling.lock");
-    expect(tryAcquireFileLockSync).toHaveBeenNthCalledWith(2, "/cache/owner2/repo2.skilljack-polling.lock");
+    expect(tryAcquireFileLockSync).toHaveBeenNthCalledWith(1, getRepoLockPath(specs[0], "/cache", "polling"));
+    expect(tryAcquireFileLockSync).toHaveBeenNthCalledWith(2, getRepoLockPath(specs[1], "/cache", "polling"));
     expect(hasRemoteUpdates).toHaveBeenCalledTimes(2);
     for (const result of vi.mocked(tryAcquireFileLockSync).mock.results) {
       expect(result.value).toHaveBeenCalledOnce();
