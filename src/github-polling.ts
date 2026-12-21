@@ -7,6 +7,8 @@ import { GitHubRepoSpec, getRepoLockPath } from "./github-config.js";
 import { tryAcquireFileLockSync } from "./file-lock.js";
 import { SyncOptions, SyncResult, syncRepo, hasRemoteUpdates } from "./github-sync.js";
 
+const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
+
 /**
  * Options for the polling manager.
  */
@@ -30,7 +32,8 @@ export interface PollingManager {
  * Create a polling manager for GitHub repositories.
  *
  * The manager periodically checks for updates and syncs repositories
- * when changes are detected. Pinned refs (tags, commits) are skipped.
+ * when changes are detected. Commit-pinned refs are skipped; tag-pinned refs
+ * are identified from the cached checkout by `hasRemoteUpdates`.
  *
  * @param specs - Repository specifications to poll
  * @param syncOptions - Options for sync operations
@@ -46,19 +49,12 @@ export function createPollingManager(
   let isChecking = false;
 
   /**
-   * Filter specs to only include those that should be polled.
-   * Pinned refs (tags, commits) are excluded.
+   * Filter specs to exclude commit-pinned refs. Version-shaped refs remain
+   * eligible because they can name mutable branches; `hasRemoteUpdates`
+   * skips cached tags without network access.
    */
   function getPolledSpecs(): GitHubRepoSpec[] {
-    return specs.filter((spec) => {
-      if (!spec.ref) {
-        return true; // No ref means default branch, poll it
-      }
-      // Exclude what looks like a tag version or commit hash
-      const isVersionTag = /^v?\d+(\.\d+)*/.test(spec.ref);
-      const isCommitHash = /^[0-9a-f]{7,40}$/i.test(spec.ref);
-      return !isVersionTag && !isCommitHash;
-    });
+    return specs.filter((spec) => !spec.ref || !COMMIT_HASH_RE.test(spec.ref));
   }
 
   /**
@@ -72,7 +68,7 @@ export function createPollingManager(
 
     const polledSpecs = getPolledSpecs();
     if (polledSpecs.length === 0) {
-      console.error("Polling: No repositories to poll (all pinned to specific refs)");
+      console.error("Polling: No repositories to poll (all repos pinned to commit refs)");
       return;
     }
 
@@ -127,7 +123,7 @@ export function createPollingManager(
 
       const polledSpecs = getPolledSpecs();
       if (polledSpecs.length === 0) {
-        console.error("Polling: Not starting (all repos pinned to specific refs)");
+        console.error("Polling: Not starting (all repos pinned to commit refs)");
         return;
       }
 

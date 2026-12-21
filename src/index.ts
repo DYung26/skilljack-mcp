@@ -225,10 +225,8 @@ export function getStaticMode(): boolean {
 }
 
 /**
- * Resolve which channel carries the skill catalog (see CatalogMode in
- * skill-tool.ts — exactly one channel, never both). Priority: `--catalog=<mode>`
- * (single token so it isn't parsed as a skill directory) > SKILLJACK_CATALOG
- * env var > "instructions". Unknown values warn and fall back to the default.
+ * Reuse cached startup state only when background polling keeps it current;
+ * static mode or disabled polling needs startup itself to refresh.
  */
 export function shouldReuseStartupCache(
   isStatic: boolean,
@@ -237,6 +235,12 @@ export function shouldReuseStartupCache(
   return !isStatic && pollIntervalMs > 0;
 }
 
+/**
+ * Resolve which channel carries the skill catalog (see CatalogMode in
+ * skill-tool.ts — exactly one channel, never both). Priority: `--catalog=<mode>`
+ * (single token so it isn't parsed as a skill directory) > SKILLJACK_CATALOG
+ * env var > "instructions". Unknown values warn and fall back to the default.
+ */
 export function getCatalogMode(): CatalogMode {
   return resolveEnumOption("catalog mode", "--catalog", "SKILLJACK_CATALOG", ["tool-description", "instructions"], "instructions");
 }

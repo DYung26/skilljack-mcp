@@ -67,14 +67,17 @@ describe("createPollingManager", () => {
     expect(manager.isRunning()).toBe(false);
   });
 
-  it("filters out version tag refs from polling", () => {
-    const pinnedSpecs: GitHubRepoSpec[] = [
-      { owner: "owner1", repo: "repo1", ref: "v1.0.0" },
-      { owner: "owner2", repo: "repo2", ref: "v2.3.4" },
+  it("polls version-shaped refs so branches named like tags stay fresh", async () => {
+    const versionedSpecs: GitHubRepoSpec[] = [
+      { owner: "owner1", repo: "repo1", ref: "v1.2.3" },
+      { owner: "owner1", repo: "repo1", ref: "1.x" },
     ];
-    manager = createPollingManager(pinnedSpecs, syncOptions, { intervalMs: 1000, onUpdate });
+    manager = createPollingManager(versionedSpecs, syncOptions, { intervalMs: 1000, onUpdate });
     manager.start();
-    expect(manager.isRunning()).toBe(false);
+    expect(manager.isRunning()).toBe(true);
+    await manager.checkNow();
+    expect(hasRemoteUpdates).toHaveBeenNthCalledWith(1, versionedSpecs[0], syncOptions);
+    expect(hasRemoteUpdates).toHaveBeenNthCalledWith(2, versionedSpecs[1], syncOptions);
   });
 
   it("filters out commit hash refs from polling", () => {

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as fs from "node:fs";
-import { syncRepo, syncAllRepos, SyncOptions } from "./github-sync.js";
+import { syncRepo, syncAllRepos, hasRemoteUpdates, SyncOptions } from "./github-sync.js";
 import { GitHubRepoSpec, getRepoClonePath, getRepoLockPath } from "./github-config.js";
 
 // Mock simple-git
@@ -209,6 +209,35 @@ describe("syncRepo", () => {
     expect(result.updated).toBe(false);
     expect(mockGitInstance.checkout).toHaveBeenCalledWith("v1.0.0");
     expect(mockGitInstance.pull).not.toHaveBeenCalled();
+  });
+
+  it("treats a cached version-shaped tag ref as pinned when polling for updates", async () => {
+    const tagSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "v1.2.3",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: ["v1.2.3"] });
+
+    expect(await hasRemoteUpdates(tagSpec, options)).toBe(false);
+    expect(mockGitInstance.fetch).not.toHaveBeenCalled();
+  });
+
+  it("checks a version-shaped branch ref for remote updates", async () => {
+    const branchSpec: GitHubRepoSpec = {
+      owner: "test-owner",
+      repo: "test-repo",
+      ref: "v1.2.3",
+    };
+    vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith(".git"));
+    mockGitInstance.tags.mockResolvedValue({ all: [] });
+    mockGitInstance.revparse
+      .mockResolvedValueOnce("local-head")
+      .mockResolvedValueOnce("remote-head");
+
+    expect(await hasRemoteUpdates(branchSpec, options)).toBe(true);
+    expect(mockGitInstance.fetch).toHaveBeenCalledWith(["origin"]);
   });
 
   it("does not reuse an existing cache when the configured branch differs", async () => {
