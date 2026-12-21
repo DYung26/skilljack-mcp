@@ -325,6 +325,71 @@ describe("syncWellKnown", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("re-syncs a complete cache belonging to a colliding publisher path", async () => {
+    const firstSpec: WellKnownSpec = {
+      origin: spec.origin,
+      basePath: "/a_b/.well-known/agent-skills",
+    };
+    const secondSpec: WellKnownSpec = {
+      origin: spec.origin,
+      basePath: "/a-b/.well-known/agent-skills",
+    };
+    expect(getWellKnownCachePath(firstSpec, cacheDir)).toBe(
+      getWellKnownCachePath(secondSpec, cacheDir),
+    );
+
+    const firstBody = makeSkillMd("first-skill", "First publisher.");
+    const firstUrl = "/a_b/.well-known/agent-skills/first-skill/SKILL.md";
+    server.routes.set(firstUrl, { contentType: "text/markdown", body: firstBody });
+    server.routes.set("/a_b/.well-known/agent-skills/index.json", {
+      contentType: "application/json",
+      body: JSON.stringify({
+        $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+        skills: [
+          {
+            name: "first-skill",
+            type: "skill-md",
+            description: "first",
+            url: firstUrl,
+            digest: digestOf(firstBody),
+          },
+        ],
+      }),
+    });
+    await syncWellKnown(firstSpec, options);
+
+    const secondBody = makeSkillMd("second-skill", "Second publisher.");
+    const secondUrl = "/a-b/.well-known/agent-skills/second-skill/SKILL.md";
+    server.routes.set(secondUrl, { contentType: "text/markdown", body: secondBody });
+    server.routes.set("/a-b/.well-known/agent-skills/index.json", {
+      contentType: "application/json",
+      body: JSON.stringify({
+        $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+        skills: [
+          {
+            name: "second-skill",
+            type: "skill-md",
+            description: "second",
+            url: secondUrl,
+            digest: digestOf(secondBody),
+          },
+        ],
+      }),
+    });
+
+    const result = await syncWellKnown(secondSpec, { ...options, skipIfExists: true });
+
+    expect(result.error).toBeUndefined();
+    expect(result.skillsSynced).toEqual(["second-skill"]);
+    expect(
+      fs.readFileSync(
+        path.join(getWellKnownSkillPath(secondSpec, "second-skill", cacheDir), "SKILL.md"),
+        "utf-8",
+      ),
+    ).toBe(secondBody);
+    expect(fs.existsSync(getWellKnownSkillPath(firstSpec, "first-skill", cacheDir))).toBe(false);
+  });
+
   it("re-syncs a cache left in progress even when metadata already points at the new index", async () => {
     const oldBody = makeSkillMd("demo", "A demo skill.", "version one");
     const oldArtifact = setSkillMd("demo", oldBody);

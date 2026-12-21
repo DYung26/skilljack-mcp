@@ -49,6 +49,7 @@ export interface IndexDocument {
 interface CompleteCacheState {
   status: "complete";
   indexDigest: string;
+  publisherUrl: string;
 }
 
 /**
@@ -547,11 +548,18 @@ function loadCompleteCacheState(
       !("status" in parsed) ||
       parsed.status !== "complete" ||
       !("indexDigest" in parsed) ||
-      typeof parsed.indexDigest !== "string"
+      typeof parsed.indexDigest !== "string" ||
+      !("publisherUrl" in parsed) ||
+      typeof parsed.publisherUrl !== "string" ||
+      parsed.publisherUrl !== getWellKnownIndexUrl(spec)
     ) {
       return null;
     }
-    return { status: "complete", indexDigest: parsed.indexDigest };
+    return {
+      status: "complete",
+      indexDigest: parsed.indexDigest,
+      publisherUrl: parsed.publisherUrl,
+    };
   } catch {
     return null;
   }
@@ -761,6 +769,7 @@ async function syncWellKnownUnlocked(
     const completeState: CompleteCacheState = {
       status: "complete",
       indexDigest: sha256Digest(Buffer.from(serializedIndex, "utf-8")),
+      publisherUrl: getWellKnownIndexUrl(spec),
     };
     writeFileAtomic(cacheStatePath, JSON.stringify(completeState, null, 2));
   }
