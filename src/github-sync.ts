@@ -144,6 +144,36 @@ async function pullWithRetry(git: SimpleGit, ref: string | undefined): Promise<b
   return false;
 }
 
+const DEFAULT_SYNC_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const LAST_SYNC_MARKER = ".skilljack-last-sync";
+
+function getSyncTtlMs(): number {
+  const raw = process.env.SKILLJACK_SYNC_TTL_MS?.trim();
+  if (raw === undefined || raw === "") return DEFAULT_SYNC_TTL_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_SYNC_TTL_MS;
+}
+
+function isCacheFresh(clonePath: string, ttlMs: number): boolean {
+  if (ttlMs <= 0) return false;
+  const markerPath = path.join(clonePath, LAST_SYNC_MARKER);
+  try {
+    const raw = fs.readFileSync(markerPath, "utf8").trim();
+    const lastSync = Number(raw);
+    return Number.isFinite(lastSync) && Date.now() - lastSync < ttlMs;
+  } catch {
+    return false;
+  }
+}
+
+function touchSyncMarker(clonePath: string): void {
+  try {
+    fs.writeFileSync(path.join(clonePath, LAST_SYNC_MARKER), String(Date.now()), "utf8");
+  } catch {
+    // Non-fatal: cache still works without marker
+  }
+}
+
 /**
  * Sync a single GitHub repository.
  * Clones if not present, pulls if already cloned.
@@ -173,9 +203,15 @@ export async function syncRepo(spec: GitHubRepoSpec, options: SyncOptions): Prom
       console.error(`Cloning ${spec.owner}/${spec.repo}...`);
       ensureParentDir(clonePath);
       await cloneWithRetry(git, url, clonePath, spec.ref, shallowClone);
+      touchSyncMarker(clonePath);
       result.updated = true;
       console.error(`Cloned ${spec.owner}/${spec.repo} to ${clonePath}`);
     } else {
+      const ttlMs = getSyncTtlMs();
+      if (isCacheFresh(clonePath, ttlMs)) {
+        return result;
+      }
+
       // Pull updates
       console.error(`Pulling updates for ${spec.owner}/${spec.repo}...`);
       const repoGit = simpleGit(clonePath);
@@ -191,11 +227,13 @@ export async function syncRepo(spec: GitHubRepoSpec, options: SyncOptions): Prom
 
         if (isTag || isCommit) {
           console.error(`Skipping pull for pinned ref: ${spec.ref}`);
+          touchSyncMarker(clonePath);
           return result;
         }
       }
 
       result.updated = await pullWithRetry(repoGit, spec.ref);
+      touchSyncMarker(clonePath);
       if (result.updated) {
         console.error(`Updated ${spec.owner}/${spec.repo}`);
       } else {
